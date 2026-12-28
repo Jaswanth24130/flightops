@@ -1,0 +1,15 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: flightops-api
+  datasource:
+    url: jdbc:postgresql://localhost:5432/flightops
+    username: flightops
+    password: flightops_dev_password
+    driver-class-name: org.postgresql.Driver
+  data:
+    redis:
+      host: localhost
+      port: 6379
