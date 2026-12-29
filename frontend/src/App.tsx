@@ -1,243 +1,277 @@
-﻿import { useEffect, useState } from "react";
+import { useState } from "react";
 
-interface Airport {
-  iata_code: string;
-  name: string;
-  city: string;
-  country_code: string;
-}
+type Mode = "direct" | "connections";
 
-interface Flight {
+interface DirectFlight {
   flight_id: number;
   flight_date: string;
   carrier_code: string;
   flight_no: string;
+  tail_no: string | null;
   origin: string;
   destination: string;
   scheduled_dep_utc: string;
+  actual_dep_utc: string | null;
   scheduled_arr_utc: string;
+  actual_arr_utc: string | null;
   dep_delay_min: number | null;
   arr_delay_min: number | null;
   cancelled: boolean;
 }
 
-function useAirportLookup(query: string) {
-  const [options, setOptions] = useState<Airport[]>([]);
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setOptions([]);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(`http://localhost:8080/api/airports?q=${encodeURIComponent(q)}`);
-        if (res.ok) {
-          setOptions(await res.json());
-        }
-      } catch {
-        // ignore transient lookup errors
-      }
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [query]);
-  return options;
+interface ConnectionFlight {
+  leg1_flight_id: number;
+  leg1_carrier: string;
+  leg1_flight_no: string;
+  leg1_origin: string;
+  layover_airport: string;
+  leg1_dep_utc: string;
+  leg1_arr_utc: string;
+  leg1_arr_delay_min: number | null;
+  leg2_flight_id: number;
+  leg2_carrier: string;
+  leg2_flight_no: string;
+  leg2_origin: string;
+  leg2_destination: string;
+  leg2_dep_utc: string;
+  leg2_arr_utc: string;
+  leg2_dep_delay_min: number | null;
+  layover_min: number;
+  total_duration_min: number;
+}
+
+const API_BASE = "http://localhost:8080/api/flights";
+
+function formatMins(mins: number): string {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${m}m`;
 }
 
 export default function App() {
+  const [mode, setMode] = useState<Mode>("connections");
   const [origin, setOrigin] = useState("ATL");
   const [destination, setDestination] = useState("LAX");
-  const [date, setDate] = useState("2026-01-15");
-  const [flights, setFlights] = useState<Flight[]>([]);
-  const [cacheHeader, setCacheHeader] = useState<string>("—");
-  const [lastMs, setLastMs] = useState<number | null>(null);
+  const [date, setDate] = useState("2026-02-10");
+  const [minLayoverMin, setMinLayoverMin] = useState(45);
+  const [maxLayoverMin, setMaxLayoverMin] = useState(360);
+  const [limit, setLimit] = useState(20);
+
+  const [directFlights, setDirectFlights] = useState<DirectFlight[]>([]);
+  const [connections, setConnections] = useState<ConnectionFlight[]>([]);
+  const [cacheHeader, setCacheHeader] = useState<string>("IDLE");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
-  const originOptions = useAirportLookup(origin);
-  const destOptions = useAirportLookup(destination);
-
-  async function runSearch(o = origin, d = destination, dt = date) {
+  async function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
     setLoading(true);
-    setError("");
-    const t0 = performance.now();
+    setError(null);
+
     try {
       const params = new URLSearchParams({
-        origin: o.trim().toUpperCase(),
-        destination: d.trim().toUpperCase(),
-        date: dt,
-        limit: "50",
+        origin: origin.trim().toUpperCase(),
+        destination: destination.trim().toUpperCase(),
+        date,
+        limit: String(limit),
       });
-      const res = await fetch(`http://localhost:8080/api/flights/search?${params}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: Flight[] = await res.json();
-      setCacheHeader(res.headers.get("X-Cache") ?? "—");
-      setLastMs(Math.round(performance.now() - t0));
-      setFlights(data);
+
+      if (mode === "connections") {
+        params.set("minLayoverMin", String(minLayoverMin));
+        params.set("maxLayoverMin", String(maxLayoverMin));
+      }
+
+      const endpoint = mode === "direct" ? "search" : "connections";
+      const res = await fetch(`${API_BASE}/${endpoint}?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error(`Request failed with status ${res.status}`);
+      }
+
+      setCacheHeader(res.headers.get("X-Cache") ?? "NONE");
+      const data = await res.json();
+
+      if (mode === "direct") {
+        setDirectFlights(Array.isArray(data) ? data : []);
+        setConnections([]);
+      } else {
+        setConnections(Array.isArray(data) ? data : []);
+        setDirectFlights([]);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Search failed");
+      setError(err instanceof Error ? err.message : "Failed to load flights");
     } finally {
       setLoading(false);
     }
   }
 
-  function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    runSearch();
-  }
-
-  const total = flights.length;
-  const cancelledCount = flights.filter((f) => f.cancelled).length;
-  const depDelays = flights.map((f) => f.dep_delay_min).filter((v): v is number => v !== null);
-  const arrDelays = flights.map((f) => f.arr_delay_min).filter((v): v is number => v !== null);
-  const avgDep = depDelays.length ? (depDelays.reduce((a, b) => a + b, 0) / depDelays.length).toFixed(1) : "—";
-  const avgArr = arrDelays.length ? (arrDelays.reduce((a, b) => a + b, 0) / arrDelays.length).toFixed(1) : "—";
-  const cancelRate = total ? ((cancelledCount / total) * 100).toFixed(1) : "0.0";
-
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6">
       <div className="max-w-6xl mx-auto space-y-6">
-        <header className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-800 pb-4">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">FlightOps</h1>
-            <p className="text-sm text-slate-400">Partitioned BTS schedule & delay telemetry console</p>
+            <h1 className="text-2xl font-semibold tracking-tight">FlightOps Telemetry</h1>
+            <p className="text-sm text-slate-400">
+              Partitioned PostgreSQL 16 + Redis 7 cached search
+            </p>
           </div>
-          <div className="flex items-center gap-3 text-xs font-mono">
-            <span className="rounded bg-slate-900 border border-slate-800 px-2.5 py-1 text-slate-300">
-              Cache: <strong className="text-emerald-400">{cacheHeader}</strong>
-            </span>
-            <span className="rounded bg-slate-900 border border-slate-800 px-2.5 py-1 text-slate-300">
-              RTT: <strong className="text-sky-400">{lastMs !== null ? `${lastMs} ms` : "—"}</strong>
-            </span>
-          </div>
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-semibold ${
+              cacheHeader === "HIT"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                : cacheHeader === "MISS"
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                : "bg-slate-800 text-slate-300 border border-slate-700"
+            }`}
+          >
+            X-Cache: {cacheHeader}
+          </span>
         </header>
 
-        <div className="flex flex-wrap gap-2 text-xs">
-          {[
-            ["ATL", "LAX", "2026-01-15", "ATL → LAX (Jan 15)"],
-            ["JFK", "MIA", "2026-01-20", "JFK → MIA (Jan 20)"],
-            ["ORD", "SFO", "2026-02-10", "ORD → SFO (Feb 10)"],
-          ].map(([o, d, dt, label]) => (
+        <form
+          onSubmit={handleSearch}
+          className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-6 gap-3"
+        >
+          <div className="md:col-span-6 flex gap-2">
             <button
-              key={label}
               type="button"
-              onClick={() => {
-                setOrigin(o);
-                setDestination(d);
-                setDate(dt);
-                runSearch(o, d, dt);
-              }}
-              className="rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-3 py-1.5 text-slate-300"
+              onClick={() => setMode("direct")}
+              className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
+                mode === "direct"
+                  ? "bg-sky-500 text-slate-950"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
             >
-              {label}
+              Direct
             </button>
-          ))}
-        </div>
+            <button
+              type="button"
+              onClick={() => setMode("connections")}
+              className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
+                mode === "connections"
+                  ? "bg-sky-500 text-slate-950"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              1-Stop Connections
+            </button>
+          </div>
 
-        <form onSubmit={onSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <div className="relative">
-            <input
-              list="origin-airports"
-              value={origin}
-              onChange={(e) => setOrigin(e.target.value)}
-              placeholder="Origin (IATA or city)"
-              className="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 font-mono uppercase"
-            />
-            <datalist id="origin-airports">
-              {originOptions.map((a) => (
-                <option key={a.iata_code} value={a.iata_code}>
-                  {a.city} — {a.name}
-                </option>
-              ))}
-            </datalist>
-          </div>
-          <div className="relative">
-            <input
-              list="dest-airports"
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
-              placeholder="Destination (IATA or city)"
-              className="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 font-mono uppercase"
-            />
-            <datalist id="dest-airports">
-              {destOptions.map((a) => (
-                <option key={a.iata_code} value={a.iata_code}>
-                  {a.city} — {a.name}
-                </option>
-              ))}
-            </datalist>
-          </div>
+          <input
+            value={origin}
+            onChange={(e) => setOrigin(e.target.value)}
+            placeholder="Origin (ATL)"
+            maxLength={3}
+            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm uppercase"
+          />
+          <input
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+            placeholder="Destination (LAX)"
+            maxLength={3}
+            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm uppercase"
+          />
           <input
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="rounded-lg bg-slate-900 border border-slate-800 px-3 py-2"
+            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
           />
+
+          {mode === "connections" ? (
+            <>
+              <input
+                type="number"
+                value={minLayoverMin}
+                onChange={(e) => setMinLayoverMin(Number(e.target.value))}
+                min={15}
+                max={1440}
+                placeholder="Min layover"
+                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                value={maxLayoverMin}
+                onChange={(e) => setMaxLayoverMin(Number(e.target.value))}
+                min={15}
+                max={1440}
+                placeholder="Max layover"
+                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
+              />
+            </>
+          ) : (
+            <input
+              type="number"
+              value={limit}
+              onChange={(e) => setLimit(Number(e.target.value))}
+              min={1}
+              max={100}
+              placeholder="Limit"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm md:col-span-2"
+            />
+          )}
+
           <button
             type="submit"
             disabled={loading}
-            className="rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-medium px-4 py-2"
+            className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold rounded-lg px-4 py-2 text-sm"
           >
             {loading ? "Searching..." : "Search"}
           </button>
         </form>
 
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400">Flights</div>
-            <div className="mt-1 text-2xl font-mono font-semibold">{total}</div>
+        {error && (
+          <div className="bg-rose-950/60 border border-rose-700 text-rose-200 rounded-lg px-4 py-3 text-sm">
+            {error}
           </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400">Avg Dep Delay</div>
-            <div className="mt-1 text-2xl font-mono font-semibold">{avgDep === "—" ? "—" : `${avgDep}m`}</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400">Avg Arr Delay</div>
-            <div className="mt-1 text-2xl font-mono font-semibold">{avgArr === "—" ? "—" : `${avgArr}m`}</div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="text-xs text-slate-400">Cancel Rate</div>
-            <div className="mt-1 text-2xl font-mono font-semibold">{cancelRate}%</div>
-          </div>
-        </section>
+        )}
 
-        {error && <p className="text-rose-400 text-sm">{error}</p>}
-
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/60">
-          <table className="w-full text-sm text-left">
-            <thead className="border-b border-slate-800 text-slate-400">
-              <tr>
-                <th className="py-3 px-4">Flight</th>
-                <th className="py-3 px-4">Route</th>
-                <th className="py-3 px-4">Dep (UTC)</th>
-                <th className="py-3 px-4">Arr (UTC)</th>
-                <th className="py-3 px-4">Dep Delay</th>
-                <th className="py-3 px-4">Arr Delay</th>
-                <th className="py-3 px-4">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {flights.map((f) => (
-                <tr key={`${f.flight_date}-${f.flight_id}`} className="border-b border-slate-800/60">
-                  <td className="py-2.5 px-4 font-mono">{f.carrier_code} {f.flight_no}</td>
-                  <td className="py-2.5 px-4 font-mono">{f.origin} → {f.destination}</td>
-                  <td className="py-2.5 px-4 font-mono text-xs">{f.scheduled_dep_utc.slice(11, 16)}</td>
-                  <td className="py-2.5 px-4 font-mono text-xs">{f.scheduled_arr_utc.slice(11, 16)}</td>
-                  <td className="py-2.5 px-4 font-mono">{f.dep_delay_min ?? "—"}m</td>
-                  <td className="py-2.5 px-4 font-mono">{f.arr_delay_min ?? "—"}m</td>
-                  <td className="py-2.5 px-4">{f.cancelled ? "Cancelled" : "Active"}</td>
-                </tr>
-              ))}
-              {!loading && flights.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="py-6 px-4 text-center text-slate-500">
-                    No flights loaded for this query yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        {mode === "connections" ? (
+          <div className="space-y-3">
+            {connections.map((c) => (
+              <div
+                key={`${c.leg1_flight_id}-${c.leg2_flight_id}`}
+                className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4"
+              >
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-sky-300">
+                    {c.leg1_carrier} {c.leg1_flight_no} ({c.leg1_origin} {"->"} {c.layover_airport})
+                    {" + "}
+                    {c.leg2_carrier} {c.leg2_flight_no} ({c.leg2_origin} {"->"} {c.leg2_destination})
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    Leg 1: {c.leg1_dep_utc} {"->"} {c.leg1_arr_utc} (delay: {c.leg1_arr_delay_min ?? 0}m) |{" "}
+                    Leg 2: {c.leg2_dep_utc} {"->"} {c.leg2_arr_utc} (delay: {c.leg2_dep_delay_min ?? 0}m)
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-sm font-semibold">{formatMins(c.total_duration_min)}</div>
+                  <div className="text-xs text-amber-300">Layover {formatMins(c.layover_min)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {directFlights.map((f) => (
+              <div
+                key={f.flight_id}
+                className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4"
+              >
+                <div>
+                  <div className="text-sm font-semibold text-sky-300">
+                    {f.carrier_code} {f.flight_no} | {f.origin} {"->"} {f.destination}
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    {f.scheduled_dep_utc} {"->"} {f.scheduled_arr_utc}
+                  </div>
+                </div>
+                <div className="text-xs text-slate-300">
+                  Arr delay: {f.arr_delay_min ?? 0}m {f.cancelled ? "| CANCELLED" : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
