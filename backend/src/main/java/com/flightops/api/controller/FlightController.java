@@ -16,7 +16,7 @@ import java.time.Duration;
 
 @RestController
 @RequestMapping("/api/flights")
-@CrossOrigin(origins = "*", exposedHeaders = "X-Cache")
+@CrossOrigin(origins = "http://localhost:5173", exposedHeaders = "X-Cache")
 public class FlightController {
 
     private final JdbcTemplate jdbc;

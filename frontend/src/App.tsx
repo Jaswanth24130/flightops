@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 type Mode = "direct" | "connections";
 
@@ -41,11 +41,33 @@ interface ConnectionFlight {
 }
 
 const API_BASE = "http://localhost:8080/api/flights";
+const COMMON_AIRPORTS = [
+  "ATL", "LAX", "DFW", "DEN", "ORD", "JFK", "SFO", "SEA", "LAS", "PHX", "MIA", "BOS", "DAL", "IAH", "CLT", "AUS",
+];
 
 function formatMins(mins: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return `${h}h ${m}m`;
+}
+
+function formatTime(iso: string | null): string {
+  if (!iso) return "N/A";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d) + " UTC";
+}
+
+function formatDelay(delay: number | null): string {
+  if (delay === null || delay === undefined) return "N/A";
+  return `${delay > 0 ? "+" : ""}${delay}m`;
 }
 
 export default function App() {
@@ -62,6 +84,49 @@ export default function App() {
   const [cacheHeader, setCacheHeader] = useState<string>("IDLE");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const airportOptions = useMemo(() => {
+    const set = new Set<string>(COMMON_AIRPORTS);
+    for (const c of connections) {
+      set.add(c.leg1_origin);
+      set.add(c.layover_airport);
+      set.add(c.leg2_destination);
+    }
+    for (const f of directFlights) {
+      set.add(f.origin);
+      set.add(f.destination);
+    }
+    return Array.from(set).sort();
+  }, [connections, directFlights]);
+
+  const summary = useMemo(() => {
+    if (mode === "connections") {
+      const count = connections.length;
+      if (!count) return { count: 0, primaryLabel: "Avg duration", primaryValue: "N/A", secondaryLabel: "Layover range", secondaryValue: "N/A" };
+      const avgDur = Math.round(connections.reduce((acc, c) => acc + c.total_duration_min, 0) / count);
+      const minLay = Math.min(...connections.map((c) => c.layover_min));
+      const maxLay = Math.max(...connections.map((c) => c.layover_min));
+      return {
+        count,
+        primaryLabel: "Avg duration",
+        primaryValue: formatMins(avgDur),
+        secondaryLabel: "Layover range",
+        secondaryValue: `${formatMins(minLay)} - ${formatMins(maxLay)}`,
+      };
+    }
+    const count = directFlights.length;
+    if (!count) return { count: 0, primaryLabel: "On-time / early", primaryValue: "N/A", secondaryLabel: "Cancelled", secondaryValue: "N/A" };
+    const delays = directFlights.map((f) => f.arr_delay_min).filter((v): v is number => v !== null && v !== undefined);
+    const avgDelay = delays.length ? Math.round(delays.reduce((a, b) => a + b, 0) / delays.length) : null;
+    const cancelledCount = directFlights.filter((f) => f.cancelled).length;
+    return {
+      count,
+      primaryLabel: "Avg arr delay",
+      primaryValue: avgDelay === null ? "N/A" : formatDelay(avgDelay),
+      secondaryLabel: "Cancelled",
+      secondaryValue: String(cancelledCount),
+    };
+  }, [mode, connections, directFlights]);
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -127,6 +192,12 @@ export default function App() {
           </span>
         </header>
 
+        <datalist id="airport-codes">
+          {airportOptions.map((code) => (
+            <option key={code} value={code} />
+          ))}
+        </datalist>
+
         <form
           onSubmit={handleSearch}
           className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-6 gap-3"
@@ -157,6 +228,7 @@ export default function App() {
           </div>
 
           <input
+            list="airport-codes"
             value={origin}
             onChange={(e) => setOrigin(e.target.value)}
             placeholder="Origin (ATL)"
@@ -164,6 +236,7 @@ export default function App() {
             className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm uppercase"
           />
           <input
+            list="airport-codes"
             value={destination}
             onChange={(e) => setDestination(e.target.value)}
             placeholder="Destination (LAX)"
@@ -219,6 +292,21 @@ export default function App() {
           </button>
         </form>
 
+        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">Results</div>
+            <div className="text-xl font-semibold mt-1">{summary.count}</div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">{summary.primaryLabel}</div>
+            <div className="text-xl font-semibold mt-1">{summary.primaryValue}</div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">{summary.secondaryLabel}</div>
+            <div className="text-xl font-semibold mt-1">{summary.secondaryValue}</div>
+          </div>
+        </section>
+
         {error && (
           <div className="bg-rose-950/60 border border-rose-700 text-rose-200 rounded-lg px-4 py-3 text-sm">
             {error}
@@ -239,8 +327,8 @@ export default function App() {
                     {c.leg2_carrier} {c.leg2_flight_no} ({c.leg2_origin} {"->"} {c.leg2_destination})
                   </div>
                   <div className="text-xs text-slate-400">
-                    Leg 1: {c.leg1_dep_utc} {"->"} {c.leg1_arr_utc} (delay: {c.leg1_arr_delay_min ?? 0}m) |{" "}
-                    Leg 2: {c.leg2_dep_utc} {"->"} {c.leg2_arr_utc} (delay: {c.leg2_dep_delay_min ?? 0}m)
+                    Leg 1: {formatTime(c.leg1_dep_utc)} {"->"} {formatTime(c.leg1_arr_utc)} (delay: {formatDelay(c.leg1_arr_delay_min)}) |{" "}
+                    Leg 2: {formatTime(c.leg2_dep_utc)} {"->"} {formatTime(c.leg2_arr_utc)} (delay: {formatDelay(c.leg2_dep_delay_min)})
                   </div>
                 </div>
                 <div className="text-right">
@@ -262,11 +350,11 @@ export default function App() {
                     {f.carrier_code} {f.flight_no} | {f.origin} {"->"} {f.destination}
                   </div>
                   <div className="text-xs text-slate-400">
-                    {f.scheduled_dep_utc} {"->"} {f.scheduled_arr_utc}
+                    {formatTime(f.scheduled_dep_utc)} {"->"} {formatTime(f.scheduled_arr_utc)}
                   </div>
                 </div>
                 <div className="text-xs text-slate-300">
-                  Arr delay: {f.arr_delay_min ?? 0}m {f.cancelled ? "| CANCELLED" : ""}
+                  Arr delay: {formatDelay(f.arr_delay_min)} {f.cancelled ? "| CANCELLED" : ""}
                 </div>
               </div>
             ))}
