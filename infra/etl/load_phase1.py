@@ -145,7 +145,6 @@ def load_flights(conn, tz_map: dict[str, str]) -> tuple[str, int]:
             arr_delay = to_int(row.get("ARR_DELAY") or row.get("ArrDelay"))
             act_dep = sched_dep + timedelta(minutes=dep_delay) if dep_delay is not None else None
             act_arr = sched_arr + timedelta(minutes=arr_delay) if arr_delay is not None else None
-                return int(float(str(val).strip()))
 
             cancelled = str(row.get("CANCELLED") or row.get("Cancelled") or "0").strip() in ("1", "1.0", "true", "True")
 
