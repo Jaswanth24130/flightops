@@ -136,14 +136,15 @@ def load_flights(conn, tz_map: dict[str, str]) -> tuple[str, int]:
             if sched_arr < sched_dep:
                 sched_arr += timedelta(days=1)
 
-            act_dep = parse_hhmm(fdate, row.get("DEP_TIME") or row.get("DepTime"), o_tz)
-            act_arr = parse_hhmm(fdate, row.get("ARR_TIME") or row.get("ArrTime"), d_tz)
-            if act_dep and act_arr and act_arr < act_dep:
-                act_arr += timedelta(days=1)
-
             def to_int(val):
                 if val is None or str(val).strip() == "":
                     return None
+                return int(float(val))
+
+            dep_delay = to_int(row.get("DEP_DELAY") or row.get("DepDelay"))
+            arr_delay = to_int(row.get("ARR_DELAY") or row.get("ArrDelay"))
+            act_dep = sched_dep + timedelta(minutes=dep_delay) if dep_delay is not None else None
+            act_arr = sched_arr + timedelta(minutes=arr_delay) if arr_delay is not None else None
                 return int(float(str(val).strip()))
 
             cancelled = str(row.get("CANCELLED") or row.get("Cancelled") or "0").strip() in ("1", "1.0", "true", "True")
@@ -187,7 +188,7 @@ def _flush_flights(conn, batch):
                 scheduled_arr_utc, actual_arr_utc, dep_delay_min, arr_delay_min, cancelled
             )
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (flight_id, flight_date) DO NOTHING
+            ON CONFLICT (flight_date, carrier_code, flight_no, origin, destination, scheduled_dep_utc) DO NOTHING
             """,
             batch,
         )

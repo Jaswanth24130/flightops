@@ -1,0 +1,13 @@
+﻿                                                                                           QUERY PLAN                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.15..8.18 rows=1 width=207) (actual time=0.012..0.013 rows=0 loops=1)
+   Buffers: shared hit=2
+   ->  Index Scan using flights_2026_01_flight_date_carrier_code_flight_no_origin_d_key on flights_2026_01 flights  (cost=0.15..8.18 rows=1 width=207) (actual time=0.010..0.011 rows=0 loops=1)
+         Index Cond: ((flight_date = '2026-01-15'::date) AND (origin = 'ATL'::bpchar) AND (destination = 'LAX'::bpchar))
+         Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=298
+ Planning Time: 3.909 ms
+ Execution Time: 0.063 ms
+(9 rows)
+

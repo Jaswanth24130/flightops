@@ -29,7 +29,8 @@ CREATE TABLE flights (
     dep_delay_min           INTEGER,
     arr_delay_min           INTEGER,
     cancelled               BOOLEAN NOT NULL DEFAULT FALSE,
-    PRIMARY KEY (flight_id, flight_date)
+    PRIMARY KEY (flight_id, flight_date),
+    UNIQUE (flight_id, flight_date, carrier_code, flight_no, origin, destination, scheduled_dep_utc)
 ) PARTITION BY RANGE (flight_date);
 
 CREATE TABLE users (
@@ -77,3 +78,12 @@ CREATE TABLE payments (
     request_key     TEXT NOT NULL UNIQUE,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE flights_2026_01 PARTITION OF flights
+    FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+
+CREATE TABLE flights_2026_02 PARTITION OF flights
+    FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+
+ALTER TABLE flights
+    ADD CONSTRAINT uq_flights_identity
+    UNIQUE (flight_date, carrier_code, flight_no, origin, destination, scheduled_dep_utc);
