@@ -17,3 +17,6 @@ Full-stack flight schedule and delay telemetry console backed by partitioned Pos
 - GET /api/health
 - GET /api/airports?q=ATL
 - GET /api/flights/search?origin=ATL&destination=LAX&date=2026-01-15&limit=50
+
+## Screenshot
+![FlightOps UI with Redis Cache HIT](docs/flightops-ui.png)
