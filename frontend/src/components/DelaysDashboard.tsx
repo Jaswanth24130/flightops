@@ -134,8 +134,8 @@ export function DelaysDashboard() {
               <th className="px-3 py-2">Delay %</th>
               <th className="px-3 py-2">Avg Dep</th>
               <th className="px-3 py-2">P95</th>
-              <th className="px-3 py-2">Prev Flight</th>
-              <th className="px-3 py-2">7-flight Roll</th>
+              <th className="px-3 py-2">Prev Date</th>
+              <th className="px-3 py-2">7-date Roll</th>
             </tr>
           </thead>
           <tbody>
