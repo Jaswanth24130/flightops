@@ -1,572 +1,458 @@
 import { useEffect, useMemo, useState } from "react";
 
-type Mode = "direct" | "connections";
-
-interface DirectFlight {
+type Flight = {
   flight_id: number;
   flight_date: string;
   carrier_code: string;
   flight_no: string;
-  tail_no: string | null;
   origin: string;
   destination: string;
-  scheduled_dep_utc: string;
-  actual_dep_utc: string | null;
-  scheduled_arr_utc: string;
-  actual_arr_utc: string | null;
-  dep_delay_min: number | null;
-  arr_delay_min: number | null;
-  cancelled: boolean;
-}
+  dep_time?: string;
+  arr_time?: string;
+  status?: string;
+};
 
-interface ConnectionFlight {
-  leg1_flight_id: number;
-  leg1_carrier: string;
-  leg1_flight_no: string;
-  leg1_origin: string;
-  layover_airport: string;
-  leg1_dep_utc: string;
-  leg1_arr_utc: string;
-  leg1_arr_delay_min: number | null;
-  leg2_flight_id: number;
-  leg2_carrier: string;
-  leg2_flight_no: string;
-  leg2_origin: string;
-  leg2_destination: string;
-  leg2_dep_utc: string;
-  leg2_arr_utc: string;
-  leg2_dep_delay_min: number | null;
-  layover_min: number;
-  total_duration_min: number;
-}
+type Seat = {
+  flight_id: number;
+  flight_date: string;
+  seat_no: string;
+  status: "AVAILABLE" | "HELD" | "BOOKED";
+  fare: number;
+};
 
-interface AuthUser {
-  userId: number;
-  email: string;
-  fullName: string;
-  role: string;
-}
+type BookingRow = {
+  booking_id: number;
+  status: "PENDING" | "CONFIRMED" | "CANCELLED" | "EXPIRED";
+  created_at: string;
+  flight_id: number;
+  flight_date: string;
+  seat_no: string;
+  carrier_code: string;
+  flight_no: string;
+  origin: string;
+  destination: string;
+  amount: number | null;
+  payment_status: string | null;
+};
 
-const API_ROOT = "http://localhost:8080/api";
-const API_BASE = `${API_ROOT}/flights`;
-const TOKEN_KEY = "flightops_jwt";
-
-const COMMON_AIRPORTS = [
-  "ATL", "LAX", "DFW", "DEN", "ORD", "JFK", "SFO", "SEA", "LAS", "PHX", "MIA", "BOS", "DAL", "IAH", "CLT", "AUS",
-];
-
-function formatMins(mins: number): string {
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return `${h}h ${m}m`;
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return "N/A";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "UTC",
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d) + " UTC";
-}
-
-function formatDelay(delay: number | null): string {
-  if (delay === null || delay === undefined) return "N/A";
-  return `${delay > 0 ? "+" : ""}${delay}m`;
-}
+const API_BASE = "http://localhost:8080";
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>("connections");
   const [origin, setOrigin] = useState("ATL");
   const [destination, setDestination] = useState("LAX");
-  const [date, setDate] = useState("2026-02-10");
-  const [minLayoverMin, setMinLayoverMin] = useState(45);
-  const [maxLayoverMin, setMaxLayoverMin] = useState(360);
-  const [limit, setLimit] = useState(20);
+  const [flightDate, setFlightDate] = useState("2026-02-10");
+  const [flights, setFlights] = useState<Flight[]>([]);
+  const [cacheHeader, setCacheHeader] = useState<string>("—");
+  const [searchError, setSearchError] = useState<string>("");
 
-  const [directFlights, setDirectFlights] = useState<DirectFlight[]>([]);
-  const [connections, setConnections] = useState<ConnectionFlight[]>([]);
-  const [cacheHeader, setCacheHeader] = useState<string>("IDLE");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [email, setEmail] = useState("passenger@flightops.dev");
+  const [password, setPassword] = useState("Password123!");
+  const [token, setToken] = useState<string>(() => localStorage.getItem("flightops_token") || "");
+  const [authUser, setAuthUser] = useState<string>(() => localStorage.getItem("flightops_email") || "");
+  const [authMsg, setAuthMsg] = useState<string>("");
 
-  // Auth state
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [authOpen, setAuthOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [selectedFlight, setSelectedFlight] = useState<Flight | null>(null);
+  const [seats, setSeats] = useState<Seat[]>([]);
+  const [selectedSeat, setSelectedSeat] = useState<string>("");
+  const [bookingMsg, setBookingMsg] = useState<string>("");
+  const [bookingErr, setBookingErr] = useState<string>("");
+  const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!token) {
-      setUser(null);
+  const [bookings, setBookings] = useState<BookingRow[]>([]);
+  const [loadingBookings, setLoadingBookings] = useState(false);
+
+  const authHeaders = useMemo<Record<string, string>>(
+    () => (token ? { Authorization: `Bearer ${token}` } : {}),
+    [token]
+  );
+
+  async function searchFlights() {
+    setSearchError("");
+    try {
+      const qs = new URLSearchParams({ origin, destination, date: flightDate });
+      const res = await fetch(`${API_BASE}/api/flights/search?${qs.toString()}`);
+      setCacheHeader(res.headers.get("X-Cache") || "NONE");
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setSearchError(err.error || `Search failed (${res.status})`);
+        setFlights([]);
+        return;
+      }
+      const data: Flight[] = await res.json();
+      setFlights(data);
+      if (data.length > 0 && !selectedFlight) {
+        openFlightSeats(data[0]);
+      }
+    } catch {
+      setSearchError("Unable to reach backend API.");
+    }
+  }
+
+  async function login(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthMsg("");
+    const res = await fetch(`${API_BASE}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.token) {
+      setAuthMsg(data.error || "Login failed");
       return;
     }
-    let cancelled = false;
-    fetch(`${API_ROOT}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Session expired");
-        return res.json();
-      })
-      .then((data) => {
-        if (cancelled) return;
-        setUser({
-          userId: Number(data.user_id ?? data.userId),
-          email: data.email,
-          fullName: data.full_name ?? data.fullName,
-          role: data.role,
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        localStorage.removeItem(TOKEN_KEY);
-        setToken(null);
-        setUser(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
+    localStorage.setItem("flightops_token", data.token);
+    localStorage.setItem("flightops_email", email);
+    setToken(data.token);
+    setAuthUser(email);
+    setAuthMsg("Signed in.");
+    await loadMyBookings(data.token);
+  }
 
-  async function handleAuthSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthLoading(true);
-    setAuthError(null);
+  function logout() {
+    localStorage.removeItem("flightops_token");
+    localStorage.removeItem("flightops_email");
+    setToken("");
+    setAuthUser("");
+    setBookings([]);
+    setAuthMsg("Signed out.");
+  }
+
+  async function openFlightSeats(flight: Flight) {
+    setSelectedFlight(flight);
+    setSelectedSeat("");
+    setBookingMsg("");
+    setBookingErr("");
+    const qs = new URLSearchParams({
+      flightId: String(flight.flight_id),
+      flightDate: flight.flight_date,
+    });
+    const res = await fetch(`${API_BASE}/api/bookings/seats?${qs.toString()}`);
+    if (res.ok) {
+      const data: Seat[] = await res.json();
+      setSeats(data);
+    } else {
+      setSeats([]);
+    }
+  }
+
+  async function loadMyBookings(activeToken = token) {
+    if (!activeToken) return;
+    setLoadingBookings(true);
     try {
-      const endpoint = authMode === "login" ? "login" : "register";
-      const body =
-        authMode === "login"
-          ? { email, password }
-          : { email, password, fullName };
+      const res = await fetch(`${API_BASE}/api/bookings/me`, {
+        headers: { Authorization: `Bearer ${activeToken}` },
+      });
+      if (res.ok) {
+        const data: BookingRow[] = await res.json();
+        setBookings(data);
+      }
+    } finally {
+      setLoadingBookings(false);
+    }
+  }
 
-      const res = await fetch(`${API_ROOT}/auth/${endpoint}`, {
+  async function bookSelectedSeat() {
+    if (!selectedFlight || !selectedSeat) return;
+    if (!token) {
+      setBookingErr("Sign in first to book a seat.");
+      return;
+    }
+    setSubmitting(true);
+    setBookingMsg("");
+    setBookingErr("");
+    const requestKey = `ui-${selectedFlight.flight_id}-${selectedFlight.flight_date}-${selectedSeat}-${Date.now()}`;
+    try {
+      const res = await fetch(`${API_BASE}/api/bookings`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          flightId: selectedFlight.flight_id,
+          flightDate: selectedFlight.flight_date,
+          seatNo: selectedSeat,
+          requestKey,
+        }),
       });
-      const raw = await res.text();
-      let data: Record<string, unknown> = {};
-      if (raw) {
-        try {
-          data = JSON.parse(raw);
-        } catch {
-          data = { error: raw };
-        }
-      }
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = typeof data.error === "string" ? data.error : `Authentication failed (${res.status})`;
-        throw new Error(msg);
+        setBookingErr(data.error || `Booking failed (${res.status})`);
+        return;
       }
-
-      localStorage.setItem(TOKEN_KEY, data.token);
-      setToken(data.token);
-      setUser({
-        userId: Number(data.userId),
-        email: data.email,
-        fullName: data.fullName,
-        role: data.role,
-      });
-      setPassword("");
-      setAuthOpen(false);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+      setBookingMsg(`Confirmed booking #${data.bookingId} for seat ${data.seatNo} ($${data.amount}).`);
+      await openFlightSeats(selectedFlight);
+      await loadMyBookings();
     } finally {
-      setAuthLoading(false);
+      setSubmitting(false);
     }
   }
 
-  function handleLogout() {
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-    setUser(null);
+  async function cancelBooking(bookingId: number) {
+    if (!token) return;
+    setBookingMsg("");
+    setBookingErr("");
+    const res = await fetch(`${API_BASE}/api/bookings/${bookingId}/cancel`, {
+      method: "POST",
+      headers: authHeaders,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setBookingErr(data.error || `Cancel failed (${res.status})`);
+      return;
+    }
+    setBookingMsg(`Booking #${bookingId} cancelled and refunded.`);
+    if (selectedFlight) await openFlightSeats(selectedFlight);
+    await loadMyBookings();
   }
 
-  const airportOptions = useMemo(() => {
-    const set = new Set<string>(COMMON_AIRPORTS);
-    for (const c of connections) {
-      set.add(c.leg1_origin);
-      set.add(c.layover_airport);
-      set.add(c.leg2_destination);
-    }
-    for (const f of directFlights) {
-      set.add(f.origin);
-      set.add(f.destination);
-    }
-    return Array.from(set).sort();
-  }, [connections, directFlights]);
+  useEffect(() => {
+    searchFlights();
+    if (token) loadMyBookings(token);
+  }, []);
 
-  const summary = useMemo(() => {
-    if (mode === "connections") {
-      const count = connections.length;
-      if (!count) return { count: 0, primaryLabel: "Avg duration", primaryValue: "N/A", secondaryLabel: "Layover range", secondaryValue: "N/A" };
-      const avgDur = Math.round(connections.reduce((acc, c) => acc + c.total_duration_min, 0) / count);
-      const minLay = Math.min(...connections.map((c) => c.layover_min));
-      const maxLay = Math.max(...connections.map((c) => c.layover_min));
-      return {
-        count,
-        primaryLabel: "Avg duration",
-        primaryValue: formatMins(avgDur),
-        secondaryLabel: "Layover range",
-        secondaryValue: `${formatMins(minLay)} - ${formatMins(maxLay)}`,
-      };
-    }
-    const count = directFlights.length;
-    if (!count) return { count: 0, primaryLabel: "On-time / early", primaryValue: "N/A", secondaryLabel: "Cancelled", secondaryValue: "N/A" };
-    const delays = directFlights.map((f) => f.arr_delay_min).filter((v): v is number => v !== null && v !== undefined);
-    const avgDelay = delays.length ? Math.round(delays.reduce((a, b) => a + b, 0) / delays.length) : null;
-    const cancelledCount = directFlights.filter((f) => f.cancelled).length;
-    return {
-      count,
-      primaryLabel: "Avg arr delay",
-      primaryValue: avgDelay === null ? "N/A" : formatDelay(avgDelay),
-      secondaryLabel: "Cancelled",
-      secondaryValue: String(cancelledCount),
-    };
-  }, [mode, connections, directFlights]);
-
-  async function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-
-    try {
-      const params = new URLSearchParams({
-        origin: origin.trim().toUpperCase(),
-        destination: destination.trim().toUpperCase(),
-        date,
-        limit: String(limit),
-      });
-
-      if (mode === "connections") {
-        params.set("minLayoverMin", String(minLayoverMin));
-        params.set("maxLayoverMin", String(maxLayoverMin));
-      }
-
-      const endpoint = mode === "direct" ? "search" : "connections";
-      const headers: Record<string, string> = {};
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      const res = await fetch(`${API_BASE}/${endpoint}?${params.toString()}`, { headers });
-      if (!res.ok) {
-        throw new Error(`Request failed with status ${res.status}`);
-      }
-
-      setCacheHeader(res.headers.get("X-Cache") ?? "NONE");
-      const data = await res.json();
-
-      if (mode === "direct") {
-        setDirectFlights(Array.isArray(data) ? data : []);
-        setConnections([]);
-      } else {
-        setConnections(Array.isArray(data) ? data : []);
-        setDirectFlights([]);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load flights");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const activeSeatObj = seats.find((s) => s.seat_no === selectedSeat);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6">
-      <div className="max-w-6xl mx-auto space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">FlightOps Telemetry</h1>
-            <p className="text-sm text-slate-400">
-              Partitioned PostgreSQL 16 + Redis 7 cached search
+            <h1 className="text-xl font-bold tracking-tight">FlightOps Telemetry & Booking</h1>
+            <p className="text-xs text-slate-500">
+              PostgreSQL 16 Partitioned • Redis 7 Cache (<span className="font-mono">{cacheHeader}</span>) • FOR UPDATE Booking
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                cacheHeader === "HIT"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                  : cacheHeader === "MISS"
-                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                  : "bg-slate-800 text-slate-300 border border-slate-700"
-              }`}
-            >
-              X-Cache: {cacheHeader}
-            </span>
-
-            {user ? (
-              <div className="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
-                <span className="font-medium text-slate-200">{user.email}</span>
-                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">
-                  {user.role}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="text-slate-400 hover:text-slate-100 ml-1"
-                >
-                  Sign out
-                </button>
-              </div>
-            ) : (
+          {token ? (
+            <div className="flex items-center gap-3 text-sm">
+              <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-700 border border-emerald-200">
+                {authUser || "Authenticated"}
+              </span>
               <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setAuthOpen((v) => !v);
-                }}
-                className="bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-medium"
+                onClick={logout}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-slate-700 hover:bg-slate-100"
               >
-                {authOpen ? "Close Auth" : "Sign in / Register"}
-              </button>
-            )}
-          </div>
-        </header>
-
-        {authOpen && !user && (
-          <form
-            onSubmit={handleAuthSubmit}
-            className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end gap-3"
-          >
-            <div className="w-full flex gap-2">
-              <button
-                type="button"
-                onClick={() => setAuthMode("login")}
-                className={`px-3 py-1 rounded text-xs font-medium ${
-                  authMode === "login" ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300"
-                }`}
-              >
-                Login
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthMode("register")}
-                className={`px-3 py-1 rounded text-xs font-medium ${
-                  authMode === "register" ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300"
-                }`}
-              >
-                Register
+                Sign out
               </button>
             </div>
-
-            {authMode === "register" && (
-              <input
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Full name"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-44"
-              />
-            )}
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Email"
-              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-48"
-            />
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password (8+ chars)"
-              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-44"
-            />
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold rounded-lg px-4 py-2 text-sm"
-            >
-              {authLoading ? "Please wait..." : authMode === "login" ? "Login" : "Create account"}
-            </button>
-
-            {authError && (
-              <div className="w-full text-xs text-rose-300">{authError}</div>
-            )}
-          </form>
-        )}
-
-        <datalist id="airport-codes">
-          {airportOptions.map((code) => (
-            <option key={code} value={code} />
-          ))}
-        </datalist>
-
-        <form
-          onSubmit={handleSearch}
-          className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-6 gap-3"
-        >
-          <div className="md:col-span-6 flex gap-2">
-            <button
-              type="button"
-              onClick={() => setMode("direct")}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
-                mode === "direct"
-                  ? "bg-sky-500 text-slate-950"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
-            >
-              Direct
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("connections")}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
-                mode === "connections"
-                  ? "bg-sky-500 text-slate-950"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
-            >
-              1-Stop Connections
-            </button>
-          </div>
-
-          <input
-            list="airport-codes"
-            value={origin}
-            onChange={(e) => setOrigin(e.target.value)}
-            placeholder="Origin (ATL)"
-            maxLength={3}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm uppercase"
-          />
-          <input
-            list="airport-codes"
-            value={destination}
-            onChange={(e) => setDestination(e.target.value)}
-            placeholder="Destination (LAX)"
-            maxLength={3}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm uppercase"
-          />
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
-          />
-
-          {mode === "connections" ? (
-            <>
-              <input
-                type="number"
-                value={minLayoverMin}
-                onChange={(e) => setMinLayoverMin(Number(e.target.value))}
-                min={15}
-                max={1440}
-                placeholder="Min layover"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
-              />
-              <input
-                type="number"
-                value={maxLayoverMin}
-                onChange={(e) => setMaxLayoverMin(Number(e.target.value))}
-                min={15}
-                max={1440}
-                placeholder="Max layover"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm"
-              />
-            </>
           ) : (
-            <input
-              type="number"
-              value={limit}
-              onChange={(e) => setLimit(Number(e.target.value))}
-              min={1}
-              max={100}
-              placeholder="Limit"
-              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm md:col-span-2"
-            />
+            <form onSubmit={login} className="flex flex-wrap items-center gap-2 text-sm">
+              <input
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Email"
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+              />
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password"
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-3.5 py-1.5 font-medium text-white hover:bg-slate-800"
+              >
+                Sign in
+              </button>
+              {authMsg && <span className="text-xs text-slate-600">{authMsg}</span>}
+            </form>
           )}
+        </div>
+      </header>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold rounded-lg px-4 py-2 text-sm"
-          >
-            {loading ? "Searching..." : "Search"}
-          </button>
-        </form>
+      <main className="mx-auto max-w-6xl space-y-6 px-6 py-6">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <input
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value.toUpperCase())}
+              placeholder="Origin"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              value={destination}
+              onChange={(e) => setDestination(e.target.value.toUpperCase())}
+              placeholder="Destination"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="date"
+              value={flightDate}
+              onChange={(e) => setFlightDate(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              onClick={searchFlights}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              Search Flights
+            </button>
+          </div>
+          {searchError && <p className="mt-3 text-sm text-rose-600">{searchError}</p>}
 
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <div className="text-xs text-slate-400">Results</div>
-            <div className="text-xl font-semibold mt-1">{summary.count}</div>
-          </div>
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <div className="text-xs text-slate-400">{summary.primaryLabel}</div>
-            <div className="text-xl font-semibold mt-1">{summary.primaryValue}</div>
-          </div>
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <div className="text-xs text-slate-400">{summary.secondaryLabel}</div>
-            <div className="text-xl font-semibold mt-1">{summary.secondaryValue}</div>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-2 pr-4">Flight</th>
+                  <th className="py-2 pr-4">Route</th>
+                  <th className="py-2 pr-4">Date</th>
+                  <th className="py-2 pr-4">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {flights.map((f) => (
+                  <tr key={`${f.flight_id}-${f.flight_date}`} className="border-b border-slate-100">
+                    <td className="py-2.5 pr-4 font-mono font-medium">
+                      {f.carrier_code} {f.flight_no} (#{f.flight_id})
+                    </td>
+                    <td className="py-2.5 pr-4">
+                      {f.origin} → {f.destination}
+                    </td>
+                    <td className="py-2.5 pr-4">{f.flight_date}</td>
+                    <td className="py-2.5 pr-4">
+                      <button
+                        onClick={() => openFlightSeats(f)}
+                        className="rounded-md border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100"
+                      >
+                        Select Seats
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {flights.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-4 text-center text-slate-500">
+                      No flights returned for this query.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </section>
 
-        {error && (
-          <div className="bg-rose-950/60 border border-rose-700 text-rose-200 rounded-lg px-4 py-3 text-sm">
-            {error}
-          </div>
-        )}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">
+                Seat Picker {selectedFlight ? `— ${selectedFlight.carrier_code} ${selectedFlight.flight_no}` : ""}
+              </h2>
+              <div className="flex items-center gap-3 text-xs text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-3 w-3 rounded bg-emerald-100 border border-emerald-400" /> Available
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-3 w-3 rounded bg-slate-200 border border-slate-400" /> Booked
+                </span>
+              </div>
+            </div>
 
-        {mode === "connections" ? (
-          <div className="space-y-3">
-            {connections.map((c) => (
-              <div
-                key={`${c.leg1_flight_id}-${c.leg2_flight_id}`}
-                className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4"
+            {seats.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">
+                No seat inventory seeded for this flight. Select a seeded ATL → LAX flight on 2026-02-10.
+              </p>
+            ) : (
+              <>
+                <div className="mt-4 grid grid-cols-6 gap-2">
+                  {seats.map((seat) => {
+                    const isBooked = seat.status !== "AVAILABLE";
+                    const isSelected = selectedSeat === seat.seat_no;
+                    return (
+                      <button
+                        key={seat.seat_no}
+                        disabled={isBooked}
+                        onClick={() => setSelectedSeat(seat.seat_no)}
+                        className={`rounded-lg border px-2 py-2 text-center text-xs font-mono transition ${
+                          isBooked
+                            ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+                            : isSelected
+                              ? "border-blue-600 bg-blue-600 text-white font-semibold"
+                              : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                        }`}
+                      >
+                        <div>{seat.seat_no}</div>
+                        <div className="text-[10px] opacity-80">${seat.fare}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                  <div className="text-sm text-slate-700">
+                    {activeSeatObj ? (
+                      <>
+                        Selected: <strong className="font-mono">{activeSeatObj.seat_no}</strong> (${activeSeatObj.fare})
+                      </>
+                    ) : (
+                      "Pick an available seat"
+                    )}
+                  </div>
+                  <button
+                    disabled={!activeSeatObj || submitting}
+                    onClick={bookSelectedSeat}
+                    className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {submitting ? "Booking..." : "Confirm Booking"}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {bookingMsg && <p className="mt-3 text-sm font-medium text-emerald-700">{bookingMsg}</p>}
+            {bookingErr && <p className="mt-3 text-sm font-medium text-rose-600">{bookingErr}</p>}
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">My Bookings</h2>
+              <button
+                onClick={() => loadMyBookings()}
+                className="rounded-md border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-100"
               >
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-sky-300">
-                    {c.leg1_carrier} {c.leg1_flight_no} ({c.leg1_origin} {"->"} {c.layover_airport})
-                    {" + "}
-                    {c.leg2_carrier} {c.leg2_flight_no} ({c.leg2_origin} {"->"} {c.leg2_destination})
+                Refresh
+              </button>
+            </div>
+
+            {!token ? (
+              <p className="mt-4 text-sm text-slate-500">Sign in to view and manage your bookings.</p>
+            ) : loadingBookings ? (
+              <p className="mt-4 text-sm text-slate-500">Loading bookings...</p>
+            ) : bookings.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">No bookings yet.</p>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {bookings.map((b) => (
+                  <div
+                    key={b.booking_id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 text-sm"
+                  >
+                    <div>
+                      <div className="font-mono font-semibold">
+                        #{b.booking_id} • {b.carrier_code} {b.flight_no} • Seat {b.seat_no}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {b.origin} → {b.destination} ({b.flight_date}) • {b.status} • Payment: {b.payment_status || "—"}
+                      </div>
+                    </div>
+                    {b.status === "CONFIRMED" && (
+                      <button
+                        onClick={() => cancelBooking(b.booking_id)}
+                        className="rounded-md border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                      >
+                        Cancel
+                      </button>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-400">
-                    Leg 1: {formatTime(c.leg1_dep_utc)} {"->"} {formatTime(c.leg1_arr_utc)} (delay: {formatDelay(c.leg1_arr_delay_min)}) |{" "}
-                    Leg 2: {formatTime(c.leg2_dep_utc)} {"->"} {formatTime(c.leg2_arr_utc)} (delay: {formatDelay(c.leg2_dep_delay_min)})
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-sm font-semibold">{formatMins(c.total_duration_min)}</div>
-                  <div className="text-xs text-amber-300">Layover {formatMins(c.layover_min)}</div>
-                </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {directFlights.map((f) => (
-              <div
-                key={f.flight_id}
-                className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4"
-              >
-                <div>
-                  <div className="text-sm font-semibold text-sky-300">
-                    {f.carrier_code} {f.flight_no} | {f.origin} {"->"} {f.destination}
-                  </div>
-                  <div className="text-xs text-slate-400">
-                    {formatTime(f.scheduled_dep_utc)} {"->"} {formatTime(f.scheduled_arr_utc)}
-                  </div>
-                </div>
-                <div className="text-xs text-slate-300">
-                  Arr delay: {formatDelay(f.arr_delay_min)} {f.cancelled ? "| CANCELLED" : ""}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+            )}
+          </section>
+        </div>
+      </main>
     </div>
   );
 }
