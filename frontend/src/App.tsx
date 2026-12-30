@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type Mode = "direct" | "connections";
 
@@ -40,7 +40,17 @@ interface ConnectionFlight {
   total_duration_min: number;
 }
 
-const API_BASE = "http://localhost:8080/api/flights";
+interface AuthUser {
+  userId: number;
+  email: string;
+  fullName: string;
+  role: string;
+}
+
+const API_ROOT = "http://localhost:8080/api";
+const API_BASE = `${API_ROOT}/flights`;
+const TOKEN_KEY = "flightops_jwt";
+
 const COMMON_AIRPORTS = [
   "ATL", "LAX", "DFW", "DEN", "ORD", "JFK", "SFO", "SEA", "LAS", "PHX", "MIA", "BOS", "DAL", "IAH", "CLT", "AUS",
 ];
@@ -84,6 +94,103 @@ export default function App() {
   const [cacheHeader, setCacheHeader] = useState<string>("IDLE");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Auth state
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`${API_ROOT}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Session expired");
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setUser({
+          userId: Number(data.user_id ?? data.userId),
+          email: data.email,
+          fullName: data.full_name ?? data.fullName,
+          role: data.role,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        localStorage.removeItem(TOKEN_KEY);
+        setToken(null);
+        setUser(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const endpoint = authMode === "login" ? "login" : "register";
+      const body =
+        authMode === "login"
+          ? { email, password }
+          : { email, password, fullName };
+
+      const res = await fetch(`${API_ROOT}/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const raw = await res.text();
+      let data: Record<string, unknown> = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = { error: raw };
+        }
+      }
+      if (!res.ok) {
+        const msg = typeof data.error === "string" ? data.error : `Authentication failed (${res.status})`;
+        throw new Error(msg);
+      }
+
+      localStorage.setItem(TOKEN_KEY, data.token);
+      setToken(data.token);
+      setUser({
+        userId: Number(data.userId),
+        email: data.email,
+        fullName: data.fullName,
+        role: data.role,
+      });
+      setPassword("");
+      setAuthOpen(false);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem(TOKEN_KEY);
+    setToken(null);
+    setUser(null);
+  }
 
   const airportOptions = useMemo(() => {
     const set = new Set<string>(COMMON_AIRPORTS);
@@ -147,7 +254,10 @@ export default function App() {
       }
 
       const endpoint = mode === "direct" ? "search" : "connections";
-      const res = await fetch(`${API_BASE}/${endpoint}?${params.toString()}`);
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE}/${endpoint}?${params.toString()}`, { headers });
       if (!res.ok) {
         throw new Error(`Request failed with status ${res.status}`);
       }
@@ -179,18 +289,114 @@ export default function App() {
               Partitioned PostgreSQL 16 + Redis 7 cached search
             </p>
           </div>
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-semibold ${
-              cacheHeader === "HIT"
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                : cacheHeader === "MISS"
-                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                : "bg-slate-800 text-slate-300 border border-slate-700"
-            }`}
-          >
-            X-Cache: {cacheHeader}
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                cacheHeader === "HIT"
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                  : cacheHeader === "MISS"
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  : "bg-slate-800 text-slate-300 border border-slate-700"
+              }`}
+            >
+              X-Cache: {cacheHeader}
+            </span>
+
+            {user ? (
+              <div className="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
+                <span className="font-medium text-slate-200">{user.email}</span>
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">
+                  {user.role}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="text-slate-400 hover:text-slate-100 ml-1"
+                >
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthOpen((v) => !v);
+                }}
+                className="bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {authOpen ? "Close Auth" : "Sign in / Register"}
+              </button>
+            )}
+          </div>
         </header>
+
+        {authOpen && !user && (
+          <form
+            onSubmit={handleAuthSubmit}
+            className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end gap-3"
+          >
+            <div className="w-full flex gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthMode("login")}
+                className={`px-3 py-1 rounded text-xs font-medium ${
+                  authMode === "login" ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode("register")}
+                className={`px-3 py-1 rounded text-xs font-medium ${
+                  authMode === "register" ? "bg-sky-500 text-slate-950" : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                Register
+              </button>
+            </div>
+
+            {authMode === "register" && (
+              <input
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Full name"
+                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-44"
+              />
+            )}
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Email"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-48"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password (8+ chars)"
+              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm flex-1 min-w-44"
+            />
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold rounded-lg px-4 py-2 text-sm"
+            >
+              {authLoading ? "Please wait..." : authMode === "login" ? "Login" : "Create account"}
+            </button>
+
+            {authError && (
+              <div className="w-full text-xs text-rose-300">{authError}</div>
+            )}
+          </form>
+        )}
 
         <datalist id="airport-codes">
           {airportOptions.map((code) => (
