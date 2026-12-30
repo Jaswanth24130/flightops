@@ -54,6 +54,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers("/api/flights/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/bookings/seats").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/analytics/delays").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/analytics/delays/refresh").hasAuthority("ROLE_ADMIN")
                         .requestMatchers("/error").permitAll()
                         .requestMatchers("/api/admin/**").hasAuthority("ROLE_ADMIN")
                         .anyRequest().authenticated()
