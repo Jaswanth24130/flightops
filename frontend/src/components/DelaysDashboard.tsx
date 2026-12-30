@@ -68,7 +68,7 @@ export function DelaysDashboard() {
           <div className="text-2xl font-semibold">{maxP95} min</div>
         </div>
         <div className="rounded border p-3">
-          <div className="text-xs opacity-70">Rows Returned</div>
+          <div className="text-xs opacity-70">Rows Returned (KPIs on returned rows)</div>
           <div className="text-2xl font-semibold">{rows.length}</div>
         </div>
       </div>
@@ -134,8 +134,8 @@ export function DelaysDashboard() {
               <th className="px-3 py-2">Delay %</th>
               <th className="px-3 py-2">Avg Dep</th>
               <th className="px-3 py-2">P95</th>
-              <th className="px-3 py-2">Prev Day</th>
-              <th className="px-3 py-2">7d Roll</th>
+              <th className="px-3 py-2">Prev Flight</th>
+              <th className="px-3 py-2">7-flight Roll</th>
             </tr>
           </thead>
           <tbody>
