@@ -3,12 +3,16 @@ package com.flightops.api.controller;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.UUID;
 
@@ -17,11 +21,19 @@ import java.util.UUID;
 @CrossOrigin(origins = "http://localhost:5173", exposedHeaders = "X-Cache")
 public class BookingController {
 
+    private static final long HOLD_SECONDS = 120;
+
     private final JdbcTemplate jdbc;
 
     public BookingController(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
+
+    public record HoldSeatRequest(
+            Long flightId,
+            String flightDate,
+            String seatNo
+    ) {}
 
     public record CreateBookingRequest(
             Long flightId,
@@ -29,6 +41,15 @@ public class BookingController {
             String seatNo,
             String requestKey
     ) {}
+
+    @Scheduled(fixedDelay = 30000)
+    @Transactional
+    public void releaseExpiredHolds() {
+        jdbc.update(
+                "UPDATE seat_inventory SET status = 'AVAILABLE', held_until = NULL " +
+                "WHERE status = 'HELD' AND held_until IS NOT NULL AND held_until <= NOW()"
+        );
+    }
 
     @GetMapping("/seats")
     public ResponseEntity<?> listSeats(
@@ -42,12 +63,70 @@ public class BookingController {
             return ResponseEntity.badRequest().body(Map.of("error", "flightDate must be YYYY-MM-DD"));
         }
 
+        releaseExpiredHolds();
+
         var seats = jdbc.queryForList(
-                "SELECT flight_id, flight_date, seat_no, status, fare " +
+                "SELECT flight_id, flight_date, seat_no, status, held_until, fare " +
                 "FROM seat_inventory WHERE flight_id = ? AND flight_date = ? ORDER BY seat_no",
                 flightId, sqlDate
         );
         return ResponseEntity.ok(seats);
+    }
+
+    @PostMapping("/hold")
+    @Transactional
+    public ResponseEntity<?> holdSeat(
+            @RequestBody HoldSeatRequest req,
+            Authentication auth
+    ) {
+        if (auth == null || !auth.isAuthenticated()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
+        }
+        if (req.flightId() == null || req.flightDate() == null || req.seatNo() == null || req.seatNo().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "flightId, flightDate, and seatNo are required"));
+        }
+
+        Date sqlDate;
+        try {
+            sqlDate = Date.valueOf(req.flightDate().trim());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", "flightDate must be YYYY-MM-DD"));
+        }
+        String seatNo = req.seatNo().trim().toUpperCase();
+
+        var seatRows = jdbc.queryForList(
+                "SELECT status, held_until, fare FROM seat_inventory " +
+                "WHERE flight_id = ? AND flight_date = ? AND seat_no = ? FOR UPDATE",
+                req.flightId(), sqlDate, seatNo
+        );
+        if (seatRows.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Seat not found for flight"));
+        }
+
+        var row = seatRows.get(0);
+        String status = (String) row.get("status");
+        Timestamp heldUntil = (Timestamp) row.get("held_until");
+        boolean expired = "HELD".equals(status) && heldUntil != null && !heldUntil.toInstant().isAfter(Instant.now());
+
+        if (!"AVAILABLE".equals(status) && !expired) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Seat " + seatNo + " is already " + status));
+        }
+
+        Instant expiresAt = Instant.now().plus(HOLD_SECONDS, ChronoUnit.SECONDS);
+        jdbc.update(
+                "UPDATE seat_inventory SET status = 'HELD', held_until = ? " +
+                "WHERE flight_id = ? AND flight_date = ? AND seat_no = ?",
+                Timestamp.from(expiresAt), req.flightId(), sqlDate, seatNo
+        );
+
+        return ResponseEntity.ok(Map.of(
+                "flightId", req.flightId(),
+                "flightDate", sqlDate.toString(),
+                "seatNo", seatNo,
+                "status", "HELD",
+                "heldUntil", expiresAt.toString(),
+                "fare", row.get("fare")
+        ));
     }
 
     @PostMapping
@@ -95,7 +174,7 @@ public class BookingController {
         );
 
         var seatRows = jdbc.queryForList(
-                "SELECT status, fare FROM seat_inventory " +
+                "SELECT status, held_until, fare FROM seat_inventory " +
                 "WHERE flight_id = ? AND flight_date = ? AND seat_no = ? FOR UPDATE",
                 req.flightId(), sqlDate, seatNo
         );
@@ -103,9 +182,13 @@ public class BookingController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Seat not found for flight"));
         }
 
-        String status = (String) seatRows.get(0).get("status");
-        BigDecimal fare = (BigDecimal) seatRows.get(0).get("fare");
-        if (!"AVAILABLE".equals(status)) {
+        var row = seatRows.get(0);
+        String status = (String) row.get("status");
+        Timestamp heldUntil = (Timestamp) row.get("held_until");
+        BigDecimal fare = (BigDecimal) row.get("fare");
+        boolean activeHold = "HELD".equals(status) && heldUntil != null && heldUntil.toInstant().isAfter(Instant.now());
+
+        if ("BOOKED".equals(status) || activeHold) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Seat " + seatNo + " is already " + status));
         }
 
@@ -140,7 +223,8 @@ public class BookingController {
                 "amount", fare,
                 "status", "CONFIRMED",
                 "paymentStatus", "SUCCEEDED",
-                "requestKey", requestKey
+                "requestKey", requestKey,
+                "idempotentReplay", false
         ));
     }
 

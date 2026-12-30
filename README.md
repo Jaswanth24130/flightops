@@ -1,23 +1,22 @@
-# FlightOps Telemetry
+# FlightOps — Partitioned Flight Telemetry & Transactional Booking System
 
-Full-stack flight telemetry and search system backed by PostgreSQL 16 (monthly partitions + Flyway migrations), Redis 7 JSON caching, Spring Boot 3.4.1 (Java 23), and React 19 + Vite + TypeScript + Tailwind CSS v4.
+Production-style full-stack flight operations platform built with **PostgreSQL 16** (partitioned tables), **Redis 7** (read caching with `X-Cache` observability), **Spring Boot 3.4.1 (Java 23)**, **Spring Security 6 + JWT RBAC**, **Flyway (`V1`–`V4`)**, and **React 19 + Vite + TypeScript + Tailwind CSS v4**.
 
-## Current Dataset & Migrations
-- **Loaded data:** 515,037 rows in `flights_2026_02` (February 2026 partition; January is not currently loaded).
-- **Migrations:**
-  - `V1` creates partitioned `flights` tables and composite uniqueness constraints.
-  - `V2__add_route_index.sql` drops any legacy route index and creates `idx_flights_route_date` on `(origin, destination, flight_date)`.
-- **Query plans:** February `EXPLAIN (ANALYZE, BUFFERS)` artifacts for `ATL -> LAX` on `2026-02-10` are stored in `docs/explain_feb_before.txt` (`5.914 ms`) and `docs/explain_feb_after.txt` (`0.474 ms`).
+## Architecture Highlights
+- **Partitioned Storage & Migrations:** Flyway migrations `V1`–`V4` manage partitioned `flights`, `users`, `bookings`, `booking_segments`, `payments`, and `seat_inventory` (`1A`–`4F` seeded for `ATL -> LAX` on `2026-02-10`).
+- **Cache-Aside Telemetry:** `GET /api/flights/search` uses Redis 7 with `X-Cache: HIT | MISS` exposed over CORS for `http://localhost:5173`.
+- **Stateless Auth & RBAC:** JWT authentication (`/api/auth/login`) with `ROLE_PASSENGER` and `ROLE_ADMIN` guards.
+- **Transactional Seat Holds & Booking:**
+  - `POST /api/bookings/hold` — pessimistic `FOR UPDATE` lock with a 120s `HELD` TTL (`held_until`).
+  - `@Scheduled` expired-hold sweeper + lazy release on `GET /api/bookings/seats`.
+  - `POST /api/bookings` — atomic seat lock, `CONFIRMED` booking, `booking_segments` entry, `SUCCEEDED` payment, and `request_key` idempotency.
+  - `POST /api/bookings/{bookingId}/cancel` — ownership check, `CANCELLED` booking, `REFUNDED` payment, and seat release.
 
-## API Endpoints
-- `GET /api/flights/search?origin=ATL&destination=LAX&date=2026-02-10&limit=50`
-  - Redis key: `flights:search:{origin}:{destination}:{date}:{limit}` (TTL 10m).
-- `GET /api/flights/connections?origin=ATL&destination=LAX&date=2026-02-10&minLayoverMin=45&maxLayoverMin=360&limit=50`
-  - Same-day and next-day 1-stop connections filtered by layover minutes.
-  - Redis key: `flights:conn:{origin}:{destination}:{date}:{minLayoverMin}:{maxLayoverMin}:{limit}` (TTL 10m).
-- CORS is locked to `http://localhost:5173` with `exposedHeaders = "X-Cache"`.
+## Verified Concurrency & Idempotency Proof
+- **5-way parallel race on seat `2A`:** `1 × HTTP 201` (winner `bookingId: 3`), `4 × HTTP 409` (`Seat 2A is already BOOKED`).
+- **Idempotent replay (`race-2a-winner`):** Returns `{"bookingId":3,"idempotentReplay":true,"paymentStatus":"SUCCEEDED","amount":199.00}` with zero duplicate rows.
 
-## Frontend Features
-- Direct vs. 1-Stop Connections toggle with airport code autocomplete (`datalist`).
-- Summary cards for result count, average duration/delay, and layover range.
-- Formatted UTC display times and `N/A` for null delays.
+## Local Runbook
+1. **Database & Cache:** Start `flightops-pg` (PostgreSQL 16) and Redis 7 via Docker.
+2. **Backend:** `cd backend && mvn spring-boot:run` (`http://localhost:8080`).
+3. **Frontend:** `cd frontend && npm run dev` (`http://localhost:5173`).
