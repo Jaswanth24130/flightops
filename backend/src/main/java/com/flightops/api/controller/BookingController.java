@@ -42,11 +42,19 @@ public class BookingController {
             String requestKey
     ) {}
 
+    private Long currentUserId(Authentication auth) {
+        return jdbc.queryForObject(
+                "SELECT user_id FROM users WHERE email = ?",
+                Long.class,
+                auth.getName()
+        );
+    }
+
     @Scheduled(fixedDelay = 30000)
     @Transactional
     public void releaseExpiredHolds() {
         jdbc.update(
-                "UPDATE seat_inventory SET status = 'AVAILABLE', held_until = NULL " +
+                "UPDATE seat_inventory SET status = 'AVAILABLE', held_until = NULL, held_by = NULL " +
                 "WHERE status = 'HELD' AND held_until IS NOT NULL AND held_until <= NOW()"
         );
     }
@@ -66,7 +74,7 @@ public class BookingController {
         releaseExpiredHolds();
 
         var seats = jdbc.queryForList(
-                "SELECT flight_id, flight_date, seat_no, status, held_until, fare " +
+                "SELECT flight_id, flight_date, seat_no, status, held_until, held_by, fare " +
                 "FROM seat_inventory WHERE flight_id = ? AND flight_date = ? ORDER BY seat_no",
                 flightId, sqlDate
         );
@@ -93,9 +101,10 @@ public class BookingController {
             return ResponseEntity.badRequest().body(Map.of("error", "flightDate must be YYYY-MM-DD"));
         }
         String seatNo = req.seatNo().trim().toUpperCase();
+        Long userId = currentUserId(auth);
 
         var seatRows = jdbc.queryForList(
-                "SELECT status, held_until, fare FROM seat_inventory " +
+                "SELECT status, held_until, held_by, fare FROM seat_inventory " +
                 "WHERE flight_id = ? AND flight_date = ? AND seat_no = ? FOR UPDATE",
                 req.flightId(), sqlDate, seatNo
         );
@@ -106,17 +115,18 @@ public class BookingController {
         var row = seatRows.get(0);
         String status = (String) row.get("status");
         Timestamp heldUntil = (Timestamp) row.get("held_until");
-        boolean expired = "HELD".equals(status) && heldUntil != null && !heldUntil.toInstant().isAfter(Instant.now());
+        Long heldBy = row.get("held_by") == null ? null : ((Number) row.get("held_by")).longValue();
+        boolean activeHold = "HELD".equals(status) && heldUntil != null && heldUntil.toInstant().isAfter(Instant.now());
 
-        if (!"AVAILABLE".equals(status) && !expired) {
+        if ("BOOKED".equals(status) || (activeHold && heldBy != null && !userId.equals(heldBy))) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Seat " + seatNo + " is already " + status));
         }
 
         Instant expiresAt = Instant.now().plus(HOLD_SECONDS, ChronoUnit.SECONDS);
         jdbc.update(
-                "UPDATE seat_inventory SET status = 'HELD', held_until = ? " +
+                "UPDATE seat_inventory SET status = 'HELD', held_until = ?, held_by = ? " +
                 "WHERE flight_id = ? AND flight_date = ? AND seat_no = ?",
-                Timestamp.from(expiresAt), req.flightId(), sqlDate, seatNo
+                Timestamp.from(expiresAt), userId, req.flightId(), sqlDate, seatNo
         );
 
         return ResponseEntity.ok(Map.of(
@@ -124,6 +134,7 @@ public class BookingController {
                 "flightDate", sqlDate.toString(),
                 "seatNo", seatNo,
                 "status", "HELD",
+                "heldBy", userId,
                 "heldUntil", expiresAt.toString(),
                 "fare", row.get("fare")
         ));
@@ -167,14 +178,10 @@ public class BookingController {
             ));
         }
 
-        Long userId = jdbc.queryForObject(
-                "SELECT user_id FROM users WHERE email = ?",
-                Long.class,
-                auth.getName()
-        );
+        Long userId = currentUserId(auth);
 
         var seatRows = jdbc.queryForList(
-                "SELECT status, held_until, fare FROM seat_inventory " +
+                "SELECT status, held_until, held_by, fare FROM seat_inventory " +
                 "WHERE flight_id = ? AND flight_date = ? AND seat_no = ? FOR UPDATE",
                 req.flightId(), sqlDate, seatNo
         );
@@ -185,15 +192,16 @@ public class BookingController {
         var row = seatRows.get(0);
         String status = (String) row.get("status");
         Timestamp heldUntil = (Timestamp) row.get("held_until");
+        Long heldBy = row.get("held_by") == null ? null : ((Number) row.get("held_by")).longValue();
         BigDecimal fare = (BigDecimal) row.get("fare");
         boolean activeHold = "HELD".equals(status) && heldUntil != null && heldUntil.toInstant().isAfter(Instant.now());
 
-        if ("BOOKED".equals(status) || activeHold) {
+        if ("BOOKED".equals(status) || (activeHold && !userId.equals(heldBy))) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Seat " + seatNo + " is already " + status));
         }
 
         jdbc.update(
-                "UPDATE seat_inventory SET status = 'BOOKED', held_until = NULL " +
+                "UPDATE seat_inventory SET status = 'BOOKED', held_until = NULL, held_by = NULL " +
                 "WHERE flight_id = ? AND flight_date = ? AND seat_no = ?",
                 req.flightId(), sqlDate, seatNo
         );
@@ -233,11 +241,7 @@ public class BookingController {
         if (auth == null || !auth.isAuthenticated()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
         }
-        Long userId = jdbc.queryForObject(
-                "SELECT user_id FROM users WHERE email = ?",
-                Long.class,
-                auth.getName()
-        );
+        Long userId = currentUserId(auth);
 
         var rows = jdbc.queryForList(
                 "SELECT b.booking_id, b.status, b.created_at, bs.flight_id, bs.flight_date, bs.seat_no, " +
@@ -261,11 +265,7 @@ public class BookingController {
         if (auth == null || !auth.isAuthenticated()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
         }
-        Long userId = jdbc.queryForObject(
-                "SELECT user_id FROM users WHERE email = ?",
-                Long.class,
-                auth.getName()
-        );
+        Long userId = currentUserId(auth);
 
         var bookingRows = jdbc.queryForList(
                 "SELECT booking_id, user_id, status FROM bookings WHERE booking_id = ? FOR UPDATE",
@@ -289,7 +289,7 @@ public class BookingController {
         );
         for (var seg : segments) {
             jdbc.update(
-                    "UPDATE seat_inventory SET status = 'AVAILABLE', held_until = NULL " +
+                    "UPDATE seat_inventory SET status = 'AVAILABLE', held_until = NULL, held_by = NULL " +
                     "WHERE flight_id = ? AND flight_date = ? AND seat_no = ?",
                     seg.get("flight_id"), seg.get("flight_date"), seg.get("seat_no")
             );
